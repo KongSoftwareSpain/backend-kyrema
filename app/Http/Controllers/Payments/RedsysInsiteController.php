@@ -9,6 +9,7 @@ use App\Models\TipoProducto;
 use Creagia\LaravelRedsys\Request as RedsysRequestModel;
 use App\Services\Payments\RedsysInsiteService;
 use App\Services\Payments\ProductoTableResolver;
+use App\Services\Payments\CompraPendienteService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
 use Creagia\Redsys\Enums\Currency;
@@ -28,6 +29,7 @@ class RedsysInsiteController extends Controller
     public function __construct(
         private RedsysInsiteService $insite,
         private ProductoTableResolver $productoTableResolver,
+        private CompraPendienteService $compraPendiente,
     ) {}
 
     private function formatearFechaCorta(?string $fecha): string
@@ -357,43 +359,13 @@ class RedsysInsiteController extends Controller
     }
 
     /**
-     * El producto y sus anexos se crearon con pendiente_pago=true ANTES de ir a Redsys
-     * (ver client-product-form: iniciarPagoConTarjeta), porque el certificado no se puede
-     * generar hasta que el pago esté confirmado y el navegador ya no está en esta sesión.
-     * Si el cobro fue OK, se activan; si fue KO, nunca llegaron a ser reales y se borran.
+     * Si el cobro fue OK se activa lo que esperaba el pago; si fue KO se quita solo lo que se creó
+     * para él: la póliza entera si era un alta, o únicamente los anexos nuevos si la póliza ya
+     * existía (ver CompraPendienteService).
      */
     private function resolverProductoPendiente(Pago $pago, bool $ok): void
     {
-        if (!$pago->producto_id || !$pago->letras_identificacion) {
-            return;
-        }
-
-        $tabla = $this->productoTableResolver->tableName($pago->letras_identificacion);
-        if (!$tabla) {
-            Log::warning('Redsys notify: no se pudo resolver la tabla de producto', [
-                'pago_id' => $pago->id,
-                'letras_identificacion' => $pago->letras_identificacion,
-            ]);
-            return;
-        }
-
-        $anexoTablas = $this->productoTableResolver->anexoTableNames($pago->letras_identificacion);
-
-        if ($ok) {
-            if (Schema::hasColumn($tabla, 'pendiente_pago')) {
-                DB::table($tabla)->where('id', $pago->producto_id)->update(['pendiente_pago' => false]);
-            }
-            foreach ($anexoTablas as $anexoTabla) {
-                if (Schema::hasColumn($anexoTabla, 'pendiente_pago')) {
-                    DB::table($anexoTabla)->where('producto_id', $pago->producto_id)->update(['pendiente_pago' => false]);
-                }
-            }
-        } else {
-            foreach ($anexoTablas as $anexoTabla) {
-                DB::table($anexoTabla)->where('producto_id', $pago->producto_id)->delete();
-            }
-            DB::table($tabla)->where('id', $pago->producto_id)->delete();
-        }
+        $ok ? $this->compraPendiente->confirmar($pago) : $this->compraPendiente->descartar($pago);
     }
 
     /**

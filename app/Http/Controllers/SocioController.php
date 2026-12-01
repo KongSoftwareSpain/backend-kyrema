@@ -10,6 +10,8 @@ use App\Models\Comercial;
 use App\Models\Sociedad;
 use App\Models\TipoProducto;
 use App\Models\SocioProducto;
+use App\Services\Payments\ProductoTableResolver;
+use App\Support\Dni;
 use Illuminate\Support\Facades\Schema;
 use App\Models\TipoProductoSociedad;
 use App\Models\Categoria;
@@ -19,8 +21,22 @@ use App\Notifications\SetInitialPasswordNotification;
 
 class SocioController extends Controller
 {
+    /**
+     * El registro de socios es público y su sesión (Sanctum) entra en las mismas rutas que la de los
+     * comerciales. Un socio solo puede ver y tocar SUS datos: con $id, solo el suyo; sin $id (listados,
+     * búsquedas, altas de otros socios), nada. A los comerciales no les afecta.
+     */
+    private function soloElPropioSocio($id = null): void
+    {
+        $usuario = auth()->user(); // tras auth:sanctum, el guard por defecto es sanctum
+        if ($usuario instanceof Socio && ($id === null || (int) $id !== (int) $usuario->id)) {
+            abort(403, 'No tienes acceso a los datos de otros socios.');
+        }
+    }
+
     public function index()
     {
+        $this->soloElPropioSocio();
         $socios = Socio::all();
         return response()->json($socios);
     }
@@ -31,6 +47,7 @@ class SocioController extends Controller
      */
     public function buscar(Request $request)
     {
+        $this->soloElPropioSocio();
         $texto = trim((string) $request->query('q', ''));
 
         if ($texto === '') {
@@ -55,11 +72,82 @@ class SocioController extends Controller
         if (!$socio) {
             return response()->json(['message' => 'Socio not found.'], 404);
         }
+        // Un socio solo puede "encontrarse" a sí mismo (botón Completar datos), no a otra persona por su
+        // DNI. 404 y no 403, para no revelar si ese DNI existe.
+        if (auth()->user() instanceof Socio && (int) auth()->user()->id !== (int) $socio->id) {
+            return response()->json(['message' => 'Socio not found.'], 404);
+        }
         return response()->json($socio);
+    }
+
+    /**
+     * Pólizas de un socio en una tabla de producto. socios_productos está incompleto (en producción la
+     * mayoría de las pólizas antiguas no tienen enlace), así que también cuentan las que llevan su socio_id
+     * y, cuando mira un comercial, las que llevan su DNI. A un socio NO se le busca por DNI: un socio sin
+     * DNI puede ponerse uno que no sea de otro socio (en Mis datos o al empezar una compra) y vería
+     * pólizas ajenas.
+     */
+    private function polizasDelSocio(Socio $socio, string $tabla, $idsEnlazados, ?array $columnas = null): \Illuminate\Database\Query\Builder
+    {
+        $columnas ??= Schema::getColumnListing($tabla);
+        $dni = auth()->user() instanceof Socio ? null : Dni::normalize($socio->dni);
+
+        return DB::table($tabla)->where(function ($q) use ($socio, $columnas, $dni, $idsEnlazados) {
+            $q->whereIn('id', collect($idsEnlazados)->all());
+            if (in_array('socio_id', $columnas, true)) {
+                $q->orWhere('socio_id', $socio->id);
+            }
+            if ($dni && in_array('dni', $columnas, true)) {
+                $q->orWhereRaw("UPPER(REPLACE(REPLACE(REPLACE(dni, ' ', ''), '-', ''), '.', '')) = ?", [$dni]);
+            }
+        });
+    }
+
+    /**
+     * Pólizas del socio en todos los productos, para la ficha que se despliega al pulsar un socio en la
+     * pestaña Socios del comercial (ver polizasDelSocio).
+     */
+    public function getPolizasBySocio($id, ProductoTableResolver $resolver)
+    {
+        $this->soloElPropioSocio($id);
+        $socio = Socio::findOrFail($id);
+
+        // Enlaces de socios_productos por tabla (sus letras pueden ser las de un subproducto)
+        $enlazados = [];
+        $enlaces = SocioProducto::where('id_socio', $id)->get(['id_producto', 'letras_identificacion']);
+        foreach ($enlaces->groupBy('letras_identificacion') as $letras => $grupo) {
+            if ($tabla = $resolver->tableName((string) $letras)) {
+                $enlazados[$tabla] = array_merge($enlazados[$tabla] ?? [], $grupo->pluck('id_producto')->all());
+            }
+        }
+
+        $polizas = [];
+        // Productos (los tipos de anexo llevan tipo_producto_asociado y sus tablas no tienen socio ni DNI)
+        $raices = TipoProducto::whereNull('padre_id')->whereNull('tipo_producto_asociado')
+            ->whereNotNull('letras_identificacion')->get(['letras_identificacion', 'nombre']);
+        $nombres = $raices->mapWithKeys(fn ($t) => [strtolower($t->letras_identificacion) => $t->nombre]);
+        foreach ($nombres->keys()->merge(array_keys($enlazados))->unique() as $tabla) {
+            $todas = Schema::getColumnListing($tabla); // vacía si la tabla no existe
+            if (!$todas) {
+                continue;
+            }
+            $columnas = array_values(array_intersect(
+                ['id', 'codigo_producto', 'subproducto_codigo', 'fecha_de_inicio', 'fecha_de_fin', 'anulado'],
+                $todas
+            ));
+            foreach ($this->polizasDelSocio($socio, $tabla, $enlazados[$tabla] ?? [], $todas)->get($columnas) as $p) {
+                $polizas[] = array_merge((array) $p, ['producto' => $nombres[$tabla] ?? $tabla, 'letras' => $tabla]);
+            }
+        }
+
+        usort($polizas, fn ($a, $b) => strcmp((string) ($b['fecha_de_inicio'] ?? ''), (string) ($a['fecha_de_inicio'] ?? '')));
+
+        return response()->json($polizas);
     }
 
     public function getSociosByComercial($id_comercial)
     {
+        $this->soloElPropioSocio();
         // Solo las columnas que pinta la tabla de /socios (antes socios.*: en la sociedad admin
         // son todos los socios, y el DISTINCT sobre todas las columnas encarecía la consulta)
         $columnas = [
@@ -92,6 +180,7 @@ class SocioController extends Controller
 
     public function store(Request $request, $categoria_id)
     {
+        $this->soloElPropioSocio();
         $data = $request->validate([
             'asegurado' => 'required|array',
             'sendEmail' => 'sometimes|boolean',
@@ -198,6 +287,7 @@ class SocioController extends Controller
 
     public function show($id)
     {
+        $this->soloElPropioSocio($id);
         $socio = Socio::with(['socioComercial.comercial.sociedad'])->find($id);
 
         if (!$socio) {
@@ -224,12 +314,25 @@ class SocioController extends Controller
 
     public function update(Request $request, $id)
     {
+        $this->soloElPropioSocio($id);
         $socio = Socio::findOrFail($id);
-        $socio->update($request->except(['updated_at']));
+        $datos = $request->except(['updated_at']);
+        $esSocio = auth()->user() instanceof Socio;
+        if ($esSocio) {
+            // Desde "Mis datos" un socio solo cambia sus datos personales: no su categoría, contraseña,
+            // comercial ni vinculación; el DNI solo si aún no lo tiene (los registrados por la web llegan sin él).
+            unset($datos['id'], $datos['categoria_id'], $datos['password'], $datos['id_comercial'], $datos['vinculado']);
+            if (!empty($socio->dni)) {
+                unset($datos['dni']);
+            } elseif (!empty($datos['dni']) && Socio::where('dni', $datos['dni'])->where('id', '!=', $socio->id)->exists()) {
+                return response()->json(['message' => 'Ese DNI ya está registrado. Contacta con tu comercial.'], 409);
+            }
+        }
+        $socio->update($datos);
 
         $socio_comercial = SocioComercial::where('id_socio', $id)->first();
 
-        if ($request->id_comercial) {
+        if ($request->id_comercial && !$esSocio) {
             if (!$socio_comercial) {
                 SocioComercial::create([
                     'id_comercial' => $request->id_comercial,
@@ -249,6 +352,7 @@ class SocioController extends Controller
 
     public function destroy($id)
     {
+        $this->soloElPropioSocio($id);
         $socio = Socio::findOrFail($id);
 
         $socioProductos = SocioProducto::where('id_socio', $id)->get();
@@ -272,6 +376,7 @@ class SocioController extends Controller
 
     public function getProductosBySocio($id, $id_tipo_producto)
     {
+        $this->soloElPropioSocio($id);
         $tipoProducto = TipoProducto::find($id_tipo_producto);
 
         if (!$tipoProducto) {
@@ -300,22 +405,27 @@ class SocioController extends Controller
             }
         }
 
-        $socioProductos = SocioProducto::where('id_socio', $id)
-            ->where('letras_identificacion', $letrasIdentificacion)
-            ->get();
-
-        if ($socioProductos->isEmpty()) {
+        $socio = Socio::find($id);
+        if (!$socio) {
             return response()->json([]);
         }
 
-        $productos = DB::table($letrasIdentificacion)
-            ->whereIn('id', $socioProductos->pluck('id_producto'))
-            ->get();
+        // Enlaces con las letras del producto o de sus subproductos, más los de polizasDelSocio
+        $letrasTipo = DB::table('tipo_producto')->where('id', $tipoProducto->id)->orWhere('padre_id', $tipoProducto->id)
+            ->pluck('letras_identificacion')->map(fn ($l) => strtolower($l))->all();
+        $idsEnlazados = SocioProducto::where('id_socio', $id)
+            ->whereIn(DB::raw('LOWER(letras_identificacion)'), $letrasTipo)
+            ->pluck('id_producto');
+
+        $productos = $this->polizasDelSocio($socio, $letrasIdentificacion, $idsEnlazados)->get();
+
+        if ($productos->isEmpty()) {
+            return response()->json([]);
+        }
 
         $productos = \App\Http\Controllers\ProductoController::appendNumeroAnexos($letrasIdentificacion, $tipoProducto->id, $productos);
 
         // Obtener datos adicionales
-        $socio = Socio::find($id);
         $categoria = Categoria::find($tipoProducto->categoria_id);
 
         // Obtener nombres de subproductos si es necesario

@@ -1,0 +1,165 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Http\Controllers\SocioController;
+use App\Models\Comercial;
+use App\Models\Socio;
+use Illuminate\Database\Schema\Blueprint;
+use Laravel\Sanctum\Sanctum;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+use Symfony\Component\HttpKernel\Exception\HttpException;
+use Tests\TestCase;
+
+/**
+ * Un socio con sesión (el registro es público) no puede leer ni tocar los datos de otros socios.
+ * Corre SIEMPRE sobre SQLite en memoria (ver phpunit.xml).
+ */
+class SocioSoloSusDatosTest extends TestCase
+{
+    protected function setUp(): void
+    {
+        parent::setUp();
+        if (DB::connection()->getDriverName() !== 'sqlite') {
+            $this->fail('Estos tests solo pueden correr sobre SQLite en memoria (revisa phpunit.xml).');
+        }
+        Schema::create('socios', function (Blueprint $t) {
+            $t->id();
+            $t->string('dni')->nullable();
+            $t->string('nombre_socio')->nullable();
+            $t->unsignedBigInteger('categoria_id')->nullable();
+            $t->timestamps();
+        });
+        Schema::create('socios_productos', function (Blueprint $t) {
+            $t->id();
+            $t->unsignedBigInteger('id_socio');
+            $t->unsignedBigInteger('id_producto');
+            $t->string('letras_identificacion');
+        });
+        Schema::create('socios_comerciales', function (Blueprint $t) {
+            $t->id();
+            $t->unsignedBigInteger('id_socio');
+            $t->unsignedBigInteger('id_comercial');
+        });
+        Schema::create('categorias', function (Blueprint $t) {
+            $t->id();
+            $t->string('nombre')->nullable();
+        });
+        Schema::create('tipo_producto', function (Blueprint $t) {
+            $t->id();
+            $t->string('letras_identificacion')->nullable();
+            $t->string('nombre')->nullable();
+            $t->unsignedBigInteger('padre_id')->nullable();
+            $t->unsignedBigInteger('categoria_id')->nullable();
+            $t->unsignedBigInteger('tipo_producto_asociado')->nullable();
+            $t->timestamps();
+            $t->softDeletes();
+        });
+        Schema::create('producto_k', function (Blueprint $t) {
+            $t->id();
+            $t->string('codigo_producto')->nullable();
+            $t->string('dni')->nullable();
+            $t->unsignedBigInteger('socio_id')->nullable();
+            $t->string('fecha_de_inicio')->nullable();
+        });
+        DB::table('socios')->insert([
+            ['id' => 1, 'dni' => '11111111H', 'nombre_socio' => 'Yo', 'categoria_id' => 3],
+            ['id' => 2, 'dni' => '22222222J', 'nombre_socio' => 'Otro', 'categoria_id' => 3],
+        ]);
+        DB::table('tipo_producto')->insert([
+            ['id' => 202, 'letras_identificacion' => 'PRODUCTO_K', 'nombre' => 'Caza', 'padre_id' => null, 'categoria_id' => 3],
+            ['id' => 203, 'letras_identificacion' => 'PRODUCTO_KVIP', 'nombre' => 'Caza VIP', 'padre_id' => 202, 'categoria_id' => 3],
+            ['id' => 236, 'letras_identificacion' => 'ANEXOS_AP', 'nombre' => 'Anexo perros', 'padre_id' => null, 'categoria_id' => 3],
+        ]);
+    }
+
+    /**
+     * Pólizas de prueba del socio 1 (DNI 11111111H) en producto_k:
+     * 10 enlazada en socios_productos con letras de subproducto, 11 solo con su socio_id,
+     * 12 solo con su DNI (escrito con guion y minúscula), 13 de otro socio.
+     */
+    private function crearPolizas(): void
+    {
+        DB::table('producto_k')->insert([
+            ['id' => 10, 'codigo_producto' => 'ENLAZADA', 'dni' => '11111111H', 'socio_id' => null, 'fecha_de_inicio' => '2026-01-01'],
+            ['id' => 11, 'codigo_producto' => 'SOCIO_ID', 'dni' => '11111111H', 'socio_id' => 1, 'fecha_de_inicio' => '2026-02-01'],
+            ['id' => 12, 'codigo_producto' => 'SOLO_DNI', 'dni' => '11111111-h', 'socio_id' => null, 'fecha_de_inicio' => '2026-03-01'],
+            ['id' => 13, 'codigo_producto' => 'AJENA', 'dni' => '22222222J', 'socio_id' => 2, 'fecha_de_inicio' => '2026-04-01'],
+        ]);
+        DB::table('socios_productos')->insert(['id_socio' => 1, 'id_producto' => 10, 'letras_identificacion' => 'PRODUCTO_KVIP']);
+    }
+
+    private function ids($respuesta): array
+    {
+        $ids = array_map(fn ($p) => (int) $p['id'], $respuesta->getData(true));
+        sort($ids);
+        return $ids;
+    }
+
+    private function comoSocio(int $id): SocioController
+    {
+        // En una petición real lo hace el middleware auth:sanctum (shouldUse); aquí se llama al controlador directamente
+        Sanctum::actingAs(Socio::find($id));
+        return app(SocioController::class);
+    }
+
+    private function esperar403(callable $llamada): void
+    {
+        try {
+            $llamada();
+            $this->fail('Debería haber devuelto 403');
+        } catch (HttpException $e) {
+            $this->assertSame(403, $e->getStatusCode());
+        }
+    }
+
+    public function test_un_socio_no_puede_listar_ni_buscar_socios(): void
+    {
+        $c = $this->comoSocio(1);
+        $this->esperar403(fn () => $c->index());
+        $this->esperar403(fn () => $c->getSociosByComercial(1));
+    }
+
+    public function test_un_socio_no_puede_ver_ni_tocar_a_otro_socio(): void
+    {
+        $c = $this->comoSocio(1);
+        $this->esperar403(fn () => $c->show(2));
+        $this->esperar403(fn () => $c->destroy(2));
+        $this->assertSame(404, $c->getAsegurado('22222222J', 3)->getStatusCode(), 'otro DNI: 404, sin revelar que existe');
+        $this->esperar403(fn () => $c->getPolizasBySocio(2, app(\App\Services\Payments\ProductoTableResolver::class)));
+    }
+
+    public function test_un_socio_si_puede_encontrarse_a_si_mismo_y_ver_sus_polizas(): void
+    {
+        $c = $this->comoSocio(1);
+        $this->assertSame(200, $c->getAsegurado('11111111H', 3)->getStatusCode());
+        $this->assertSame([], $c->getPolizasBySocio(1, app(\App\Services\Payments\ProductoTableResolver::class))->getData(true));
+    }
+
+    public function test_el_socio_ve_sus_polizas_aunque_no_esten_enlazadas_pero_no_por_dni(): void
+    {
+        $this->crearPolizas();
+        $c = $this->comoSocio(1);
+        $resolver = app(\App\Services\Payments\ProductoTableResolver::class);
+        $this->assertSame([10, 11], $this->ids($c->getPolizasBySocio(1, $resolver)), 'ficha: enlazada + socio_id');
+        $this->assertSame([10, 11], $this->ids($c->getProductosBySocio(1, 202)), 'Mis productos: enlazada + socio_id');
+    }
+
+    public function test_el_comercial_ve_tambien_las_polizas_con_el_dni_del_socio(): void
+    {
+        $this->crearPolizas();
+        Sanctum::actingAs(new Comercial(['id' => 5]));
+        $c = app(SocioController::class);
+        $resolver = app(\App\Services\Payments\ProductoTableResolver::class);
+        $this->assertSame([10, 11, 12], $this->ids($c->getPolizasBySocio(1, $resolver)));
+        $this->assertSame([10, 11, 12], $this->ids($c->getProductosBySocio(1, 202)));
+        $this->assertSame([13], $this->ids($c->getPolizasBySocio(2, $resolver)));
+    }
+
+    public function test_un_comercial_sigue_pudiendo_listar_socios(): void
+    {
+        Sanctum::actingAs(new Comercial(['id' => 5]));
+        $this->assertSame(200, app(SocioController::class)->index()->getStatusCode());
+    }
+}

@@ -247,6 +247,8 @@ class ProductoController extends Controller
                 // Crear la tabla en la base de datos
                 Schema::create($nombreTabla, function (Blueprint $table) use ($campos, $camposConOpciones, $tipo_producto_asociado) {
                     $table->id();
+                    // Alta o anexo guardado antes de cobrar con tarjeta (ver CompraPendienteService)
+                    $table->boolean('pendiente_pago')->default(false);
 
                     // Estos campos solo se añaden al producto, no al anexo.
                     if ($tipo_producto_asociado == null) {
@@ -1692,6 +1694,23 @@ class ProductoController extends Controller
 
         if (!$producto) {
             return response()->json(['error' => 'Product not found'], 404);
+        }
+
+        // Un socio con sesión solo puede abrir sus propias pólizas (las que tiene en "Mis productos")
+        $usuario = auth()->user(); // tras auth:sanctum, el guard por defecto es sanctum
+        if ($usuario instanceof Socio) {
+            // Letras exactas de esta tabla: la del producto y las de sus subproductos (no un LIKE por
+            // prefijo, que confundiría p. ej. producto_r con producto_rehal)
+            $letrasTabla = $tipoProducto
+                ? DB::table('tipo_producto')->where('id', $tipoProducto->id)->orWhere('padre_id', $tipoProducto->id)
+                    ->pluck('letras_identificacion')->map(fn ($l) => strtolower($l))->all()
+                : [$nombreTabla];
+            $esSuya = (isset($producto->socio_id) && (int) $producto->socio_id === (int) $usuario->id)
+                || SocioProducto::where('id_socio', $usuario->id)->where('id_producto', $id)
+                    ->whereIn(DB::raw('LOWER(letras_identificacion)'), $letrasTabla)->exists();
+            if (!$esSuya) {
+                return response()->json(['error' => 'No tienes acceso a esta póliza.'], 403);
+            }
         }
 
         return response()->json($producto);

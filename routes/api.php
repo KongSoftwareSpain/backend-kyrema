@@ -337,6 +337,7 @@ Route::middleware(['auth:sanctum'])->group(function () {
     Route::get('socios/comercial/{id_comercial}', [SocioController::class, 'getSociosByComercial']);
 
     Route::get('socio/{id}/productos/{id_tipo_producto}', [SocioController::class, 'getProductosBySocio']);
+    Route::get('socio/{id}/polizas', [SocioController::class, 'getPolizasBySocio']);
 
     // CATEGORIAS:
     Route::get('categorias', [CategoriaController::class, 'index']);

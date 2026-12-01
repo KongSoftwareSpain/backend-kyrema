@@ -187,7 +187,11 @@ class AnexosController extends Controller
                 $columnasValidas = $columnasPorTabla[$letrasIdentificacion];
 
                 if ($anexoId) {
-                    // Si el anexo tiene un ID, se actualiza el registro existente
+                    // Si el anexo tiene un ID, se actualiza el registro existente. pendiente_pago no se
+                    // toca: al pagar con tarjeta anexos nuevos de una póliza existente, el front reenvía
+                    // también los anexos que ya tenía, y esos no dependen del pago (si este falla, se
+                    // borran los que tengan pendiente_pago=1, ver CompraPendienteService).
+                    unset($data['pendiente_pago']);
                     $datosFiltrados = array_intersect_key($data, array_flip($columnasValidas));
                     DB::table($letrasIdentificacion)->where('id', $anexoId)->update($datosFiltrados);
                 } else {
@@ -395,6 +399,8 @@ class AnexosController extends Controller
         // Crear la tabla en la base de datos
         Schema::create($nombreTabla, function (Blueprint $table) use ($campos) {
             $table->id();
+            // Anexo guardado antes de cobrar con tarjeta (ver CompraPendienteService)
+            $table->boolean('pendiente_pago')->default(false);
 
             // Agregar campos adicionales
             $table->unsignedBigInteger('producto_id')->nullable();
