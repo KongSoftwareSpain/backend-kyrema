@@ -323,6 +323,9 @@ class SocioController extends Controller
             // comercial ni vinculación; el DNI solo si aún no lo tiene (los registrados por la web llegan sin él).
             unset($datos['id'], $datos['categoria_id'], $datos['password'], $datos['id_comercial'], $datos['vinculado']);
             if (!empty($socio->dni)) {
+                if (!empty($datos['dni']) && !Dni::equals($datos['dni'], $socio->dni)) {
+                    return response()->json(['message' => 'El DNI no se puede cambiar. Si no es correcto, contacta con tu comercial.'], 422);
+                }
                 unset($datos['dni']);
             } elseif (!empty($datos['dni']) && Socio::where('dni', $datos['dni'])->where('id', '!=', $socio->id)->exists()) {
                 return response()->json(['message' => 'Ese DNI ya está registrado. Contacta con tu comercial.'], 409);

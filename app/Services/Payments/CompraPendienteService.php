@@ -103,6 +103,16 @@ class CompraPendienteService
 
     private function esAltaNueva(string $tabla, object $producto, Pago $pago): bool
     {
+        // Si la póliza ya tuvo otro pago antes que este, ya existía (p. ej. se compró y enseguida se le
+        // añadió algo, o el aviso de Redsys de su compra se retrasó o falló y sigue marcada como pendiente):
+        // nunca se borra una póliza que pudo pagarse.
+        $pagoAnterior = Pago::where('producto_id', $pago->producto_id)->where('id', '<', $pago->id)
+            ->pluck('letras_identificacion')
+            ->contains(fn ($l) => $this->productoTableResolver->tableName((string) $l) === $tabla);
+        if ($pagoAnterior) {
+            return false;
+        }
+
         if (Schema::hasColumn($tabla, 'pendiente_pago')) {
             return (bool) $producto->pendiente_pago;
         }
@@ -110,14 +120,6 @@ class CompraPendienteService
         // Tablas sin la marca (las creadas después desde el configurador, p. ej. producto_gt): en un alta
         // la póliza se crea justo antes de iniciar el pago; una póliza más antigua ya existía.
         if (empty($producto->created_at) || !$pago->created_at) {
-            return false;
-        }
-        // Si la póliza ya tuvo otro pago antes que este, ya existía (p. ej. se compró y enseguida se
-        // le añadió algo): nunca se borra una póliza pagada.
-        $pagoAnterior = Pago::where('producto_id', $pago->producto_id)->where('id', '<', $pago->id)
-            ->pluck('letras_identificacion')
-            ->contains(fn ($l) => $this->productoTableResolver->tableName((string) $l) === $tabla);
-        if ($pagoAnterior) {
             return false;
         }
 

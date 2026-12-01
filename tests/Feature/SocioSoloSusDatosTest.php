@@ -157,6 +157,25 @@ class SocioSoloSusDatosTest extends TestCase
         $this->assertSame([13], $this->ids($c->getPolizasBySocio(2, $resolver)));
     }
 
+    public function test_un_socio_no_puede_cambiar_su_dni_pero_si_reenviarlo_igual(): void
+    {
+        $c = $this->comoSocio(1);
+        $cambio = \Illuminate\Http\Request::create('/api/socio/1', 'PUT', ['dni' => '99999999R', 'nombre_socio' => 'Yo']);
+        $this->assertSame(422, $c->update($cambio, 1)->getStatusCode());
+        $igual = \Illuminate\Http\Request::create('/api/socio/1', 'PUT', ['dni' => '11111111-h', 'nombre_socio' => 'Nuevo']);
+        $this->assertSame(200, $c->update($igual, 1)->getStatusCode());
+        $this->assertSame('11111111H', DB::table('socios')->where('id', 1)->value('dni'));
+        $this->assertSame('Nuevo', DB::table('socios')->where('id', 1)->value('nombre_socio'));
+    }
+
+    public function test_un_socio_no_puede_usar_el_listado_de_polizas_del_comercial(): void
+    {
+        Sanctum::actingAs(Socio::find(1));
+        $p = app(\App\Http\Controllers\ProductoController::class);
+        $this->assertSame(403, $p->getProductosByTipoAndSociedades('producto_k', \Illuminate\Http\Request::create('/'))->getStatusCode());
+        $this->assertSame(403, $p->getProductosByTipoAndComercial('producto_k', 5, \Illuminate\Http\Request::create('/'))->getStatusCode());
+    }
+
     public function test_un_comercial_sigue_pudiendo_listar_socios(): void
     {
         Sanctum::actingAs(new Comercial(['id' => 5]));

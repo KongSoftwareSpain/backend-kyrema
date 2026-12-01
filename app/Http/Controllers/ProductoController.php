@@ -601,6 +601,11 @@ class ProductoController extends Controller
 
     public function getProductosByTipoAndSociedades($letrasIdentificacion, Request $request)
     {
+        // Listado del comercial: sin sociedades devuelve TODAS las pólizas. Un socio (registro público) usa
+        // "Mis productos" (SocioController::getProductosBySocio) y no puede listar las de los demás.
+        if (auth()->user() instanceof Socio) {
+            return response()->json(['error' => 'No tienes acceso a este listado.'], 403);
+        }
         $t0 = microtime(true);
         Log::info("[PERF] getProductosByTipoAndSociedades START — tabla: {$letrasIdentificacion}");
 
@@ -701,6 +706,9 @@ class ProductoController extends Controller
 
     public function getProductosByTipoAndComercial($letrasIdentificacion, $comercial_id, Request $request)
     {
+        if (auth()->user() instanceof Socio) {
+            return response()->json(['error' => 'No tienes acceso a este listado.'], 403);
+        }
         // Fetch tipo_producto (Direct query)
         $tipoProducto = DB::table('tipo_producto')
             ->where('letras_identificacion', $letrasIdentificacion)

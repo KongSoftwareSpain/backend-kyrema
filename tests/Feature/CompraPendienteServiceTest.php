@@ -143,6 +143,20 @@ class CompraPendienteServiceTest extends TestCase
         $this->assertSame('', DB::table('anexos_ka')->where('id', 1)->value('blob_name'));
     }
 
+    public function test_poliza_marcada_pendiente_con_un_pago_anterior_no_se_borra(): void
+    {
+        // Compra cuyo aviso de Redsys se retrasó o falló: la póliza sigue marcada como pendiente
+        DB::table('producto_k')->insert(['id' => 25, 'pendiente_pago' => true, 'created_at' => now()]);
+        DB::table('anexos_ka')->insert(['id' => 5, 'producto_id' => 25, 'pendiente_pago' => true]);
+        $this->pago('PRODUCTO_K1', 25);
+
+        // Un segundo cobro con tarjeta sobre la misma póliza se rechaza
+        $this->servicio->descartar($this->pago('PRODUCTO_K1', 25));
+
+        $this->assertSame(1, DB::table('producto_k')->where('id', 25)->count(), 'la póliza no se borra');
+        $this->assertSame(0, DB::table('anexos_ka')->where('producto_id', 25)->count(), 'solo se quitan los anexos sin pagar');
+    }
+
     public function test_pago_confirmado_activa_la_poliza_y_los_anexos(): void
     {
         DB::table('producto_k')->insert(['id' => 30, 'pendiente_pago' => true, 'created_at' => now()]);

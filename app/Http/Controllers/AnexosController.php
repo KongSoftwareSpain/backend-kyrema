@@ -155,6 +155,8 @@ class AnexosController extends Controller
                     }
                     $data[$key] = $value;
                 }
+                // La marca la decide la petición, no un formato copiado de otro anexo (p. ej. al renovar)
+                $data['pendiente_pago'] = $pendientePago;
 
                 // blob_name no admite NULL: si el formato lo trae a null, no machacar el valor guardado
                 if ($data['blob_name'] === null) {
@@ -520,9 +522,11 @@ class AnexosController extends Controller
                     $anexos[] = [
                         'id' => $anexo->id,
                         // El formato son todos los campos excepto los campos de control (producto_id, created_at, updated_at)
-                        'formato' => collect($anexo)->except(['id', 'producto_id', 'created_at', 'updated_at'])->toArray(),
+                        // pendiente_pago va aparte para que no se copie al reenviar el formato (renovaciones)
+                        'formato' => collect($anexo)->except(['id', 'producto_id', 'created_at', 'updated_at', 'pendiente_pago'])->toArray(),
                         'tarifas' => collect($anexo)->only(['precio_base', 'extra_1', 'extra_2', 'extra_3', 'precio_total'])->toArray(),
-                        'tipo_anexo' => $tipoAnexo
+                        'tipo_anexo' => $tipoAnexo,
+                        'pendiente_pago' => (bool) ($anexo->pendiente_pago ?? false),
                     ];
                 }
             }
