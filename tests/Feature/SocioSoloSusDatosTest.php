@@ -146,6 +146,37 @@ class SocioSoloSusDatosTest extends TestCase
         $this->assertSame([10, 11], $this->ids($c->getProductosBySocio(1, 202)), 'Mis productos: enlazada + socio_id');
     }
 
+    public function test_el_socio_ve_las_polizas_que_contrato_para_un_familiar_pero_no_las_de_otro_socio(): void
+    {
+        $this->crearPolizas();
+        DB::table('producto_k')->insert([
+            // Contratada por el socio 1 para otra persona: lleva el DNI del familiar y no está enlazada
+            ['id' => 14, 'codigo_producto' => 'FAMILIAR', 'dni' => '33333333P', 'socio_id' => 1, 'fecha_de_inicio' => '2026-05-01'],
+            // La misma persona asegurada por OTRO socio: no es del socio 1
+            ['id' => 15, 'codigo_producto' => 'MISMO_FAMILIAR_DE_OTRO', 'dni' => '33333333P', 'socio_id' => 2, 'fecha_de_inicio' => '2026-06-01'],
+        ]);
+        $c = $this->comoSocio(1);
+        $resolver = app(\App\Services\Payments\ProductoTableResolver::class);
+        $this->assertSame([10, 11, 14], $this->ids($c->getProductosBySocio(1, 202)), 'Mis productos incluye al familiar');
+        $this->assertSame([10, 11, 14], $this->ids($c->getPolizasBySocio(1, $resolver)));
+        $this->assertSame([13, 15], $this->ids($this->comoSocio(2)->getProductosBySocio(2, 202)), 'el otro socio solo ve lo suyo');
+    }
+
+    public function test_el_socio_puede_abrir_la_poliza_de_su_familiar_pero_no_la_de_otro_socio(): void
+    {
+        $this->crearPolizas();
+        DB::table('producto_k')->insert([
+            ['id' => 14, 'codigo_producto' => 'FAMILIAR', 'dni' => '33333333P', 'socio_id' => 1, 'fecha_de_inicio' => '2026-05-01'],
+            ['id' => 15, 'codigo_producto' => 'MISMO_FAMILIAR_DE_OTRO', 'dni' => '33333333P', 'socio_id' => 2, 'fecha_de_inicio' => '2026-06-01'],
+        ]);
+        Sanctum::actingAs(Socio::find(1));
+        $productos = app(\App\Http\Controllers\ProductoController::class);
+
+        $this->assertSame(200, $productos->show('PRODUCTO_K', 14)->getStatusCode(), 'la de su familiar sí');
+        $this->assertSame(403, $productos->show('PRODUCTO_K', 15)->getStatusCode(), 'la misma persona asegurada por otro socio no');
+        $this->assertSame(403, $productos->show('PRODUCTO_K', 13)->getStatusCode(), 'la de otro socio no');
+    }
+
     public function test_el_comercial_ve_tambien_las_polizas_con_el_dni_del_socio(): void
     {
         $this->crearPolizas();
