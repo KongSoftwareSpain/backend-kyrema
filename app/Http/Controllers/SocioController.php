@@ -452,7 +452,13 @@ class SocioController extends Controller
         }
 
         foreach ($productos as $producto) {
-            $producto->nombre_socio = $socio->nombre_socio . ' ' . $socio->apellido_1 . ' ' . $socio->apellido_2;
+            // El nombre es el de la propia póliza, que puede ser de un familiar. El del socio solo rellena las
+            // que no lo tienen guardado: pisarlo siempre cambiaba el asegurado y repetía los apellidos.
+            if (trim(($producto->nombre_socio ?? '') . ($producto->apellido_1 ?? '')) === '') {
+                $producto->nombre_socio = $socio->nombre_socio;
+                $producto->apellido_1 = $socio->apellido_1;
+                $producto->apellido_2 = $socio->apellido_2;
+            }
             $producto->nombre_tipo_producto = $tipoProducto->nombre;
             $producto->nombre_categoria = $categoria ? $categoria->nombre : '';
 

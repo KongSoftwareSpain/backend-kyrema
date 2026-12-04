@@ -28,6 +28,8 @@ class SocioSoloSusDatosTest extends TestCase
             $t->id();
             $t->string('dni')->nullable();
             $t->string('nombre_socio')->nullable();
+            $t->string('apellido_1')->nullable();
+            $t->string('apellido_2')->nullable();
             $t->unsignedBigInteger('categoria_id')->nullable();
             $t->timestamps();
         });
@@ -62,6 +64,9 @@ class SocioSoloSusDatosTest extends TestCase
             $t->string('dni')->nullable();
             $t->unsignedBigInteger('socio_id')->nullable();
             $t->string('fecha_de_inicio')->nullable();
+            $t->string('nombre_socio')->nullable();
+            $t->string('apellido_1')->nullable();
+            $t->string('apellido_2')->nullable();
         });
         DB::table('socios')->insert([
             ['id' => 1, 'dni' => '11111111H', 'nombre_socio' => 'Yo', 'categoria_id' => 3],
@@ -112,6 +117,21 @@ class SocioSoloSusDatosTest extends TestCase
         } catch (HttpException $e) {
             $this->assertSame(403, $e->getStatusCode());
         }
+    }
+
+    public function test_cada_poliza_conserva_el_nombre_de_su_asegurado(): void
+    {
+        DB::table('socios')->where('id', 1)->update(['apellido_1' => 'García', 'apellido_2' => 'Gil']);
+        DB::table('producto_k')->insert([
+            ['id' => 20, 'dni' => '33333333P', 'socio_id' => 1, 'nombre_socio' => 'Ana', 'apellido_1' => 'López', 'apellido_2' => null],
+            ['id' => 21, 'dni' => '11111111H', 'socio_id' => 1, 'nombre_socio' => null, 'apellido_1' => null, 'apellido_2' => null],
+        ]);
+
+        $polizas = collect($this->comoSocio(1)->getProductosBySocio(1, 202)->getData(true))->keyBy('id');
+        $nombre = fn (int $id) => [$polizas[$id]['nombre_socio'], $polizas[$id]['apellido_1'], $polizas[$id]['apellido_2']];
+
+        $this->assertSame(['Ana', 'López', null], $nombre(20), 'la póliza de un familiar lleva su nombre, no el del comprador');
+        $this->assertSame(['Yo', 'García', 'Gil'], $nombre(21), 'una póliza sin nombre se rellena con el del socio');
     }
 
     public function test_un_socio_no_puede_listar_ni_buscar_socios(): void
