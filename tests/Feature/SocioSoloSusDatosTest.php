@@ -68,6 +68,7 @@ class SocioSoloSusDatosTest extends TestCase
             $t->string('apellido_1')->nullable();
             $t->string('apellido_2')->nullable();
         });
+        (require database_path('migrations/2026_12_10_000001_create_socios_registrados_table.php'))->up();
         DB::table('socios')->insert([
             ['id' => 1, 'dni' => '11111111H', 'nombre_socio' => 'Yo', 'categoria_id' => 3],
             ['id' => 2, 'dni' => '22222222J', 'nombre_socio' => 'Otro', 'categoria_id' => 3],

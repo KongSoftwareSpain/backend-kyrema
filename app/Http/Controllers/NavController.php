@@ -70,6 +70,12 @@ class NavController extends Controller
             ];
         })->toArray();
 
+        // Las personas que el socio ha ido registrando al contratar. Al final: arriba se usa $navegacion[1] y [2]
+        $navegacion[] = [
+            "label" => "Socios",
+            "link" => '/mis-socios'
+        ];
+
         return response()->json($navegacion);
     }
 

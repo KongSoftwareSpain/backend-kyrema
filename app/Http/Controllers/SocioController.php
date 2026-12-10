@@ -34,6 +34,42 @@ class SocioController extends Controller
         }
     }
 
+    /** Como soloElPropioSocio, pero también deja pasar las fichas que el socio ha dado de alta. */
+    private function soloElPropioOLosSuyos($id): void
+    {
+        $usuario = auth()->user();
+        if (!$usuario instanceof Socio || (int) $id === (int) $usuario->id) {
+            return;
+        }
+        $persona = Socio::find($id);
+        if (!$persona || !$this->registradaPorMi($persona)) {
+            $this->soloElPropioSocio($id);
+        }
+    }
+
+    /** Un socio solo "tiene" las fichas que creó él, y mientras esa persona no tenga cuenta propia. */
+    private function registradaPorMi(Socio $persona): bool
+    {
+        $usuario = auth()->user();
+
+        return $usuario instanceof Socio
+            && empty($persona->password)
+            && DB::table('socios_registrados')
+                ->where('id_socio', $usuario->id)
+                ->where('id_socio_registrado', $persona->id)
+                ->exists();
+    }
+
+    /** Socios con ese DNI, se escriba con o sin guiones, puntos, espacios o minúsculas. */
+    private function porDni($dni)
+    {
+        $normalizado = Dni::normalize((string) $dni);
+
+        return $normalizado === ''
+            ? Socio::whereRaw('1 = 0')
+            : Socio::whereRaw("UPPER(REPLACE(REPLACE(REPLACE(dni, ' ', ''), '-', ''), '.', '')) = ?", [$normalizado]);
+    }
+
     public function index()
     {
         $this->soloElPropioSocio();
@@ -68,16 +104,23 @@ class SocioController extends Controller
 
     public function getAsegurado($dni, $categoria_id)
     {
-        $socio = Socio::where('dni', $dni)->where('categoria_id', $categoria_id)->first();
-        if (!$socio) {
-            return response()->json(['message' => 'Socio not found.'], 404);
+        $candidatos = $this->porDni($dni)->where('categoria_id', $categoria_id)
+            ->orderByRaw('CASE WHEN dni = ? THEN 0 ELSE 1 END', [$dni])->get();
+
+        // Un socio solo "encuentra" su ficha y las que él ha dado de alta, no a otras personas por su DNI.
+        // 404 y no 403, para no revelar si ese DNI existe.
+        $usuario = auth()->user();
+        if ($usuario instanceof Socio) {
+            $candidatos = $candidatos->filter(
+                fn ($s) => (int) $s->id === (int) $usuario->id || $this->registradaPorMi($s)
+            );
         }
-        // Un socio solo puede "encontrarse" a sí mismo (botón Completar datos), no a otra persona por su
-        // DNI. 404 y no 403, para no revelar si ese DNI existe.
-        if (auth()->user() instanceof Socio && (int) auth()->user()->id !== (int) $socio->id) {
-            return response()->json(['message' => 'Socio not found.'], 404);
-        }
-        return response()->json($socio);
+
+        $socio = $candidatos->first();
+
+        return $socio
+            ? response()->json($socio)
+            : response()->json(['message' => 'Socio not found.'], 404);
     }
 
     /**
@@ -109,8 +152,10 @@ class SocioController extends Controller
      */
     public function getPolizasBySocio($id, ProductoTableResolver $resolver)
     {
-        $this->soloElPropioSocio($id);
+        $this->soloElPropioOLosSuyos($id);
         $socio = Socio::findOrFail($id);
+        // De una persona que él registró, un socio solo ve las pólizas que contrató él para ella
+        $comprador = $this->registradaPorMi($socio) ? auth()->user() : null;
 
         // Enlaces de socios_productos por tabla (sus letras pueden ser las de un subproducto)
         $enlazados = [];
@@ -135,7 +180,14 @@ class SocioController extends Controller
                 ['id', 'codigo_producto', 'subproducto_codigo', 'fecha_de_inicio', 'fecha_de_fin', 'anulado'],
                 $todas
             ));
-            foreach ($this->polizasDelSocio($socio, $tabla, $enlazados[$tabla] ?? [], $todas)->get($columnas) as $p) {
+            if ($comprador && (!in_array('socio_id', $todas, true) || !in_array('dni', $todas, true))) {
+                continue;
+            }
+            $consulta = $comprador
+                ? DB::table($tabla)->where('socio_id', $comprador->id)
+                    ->whereRaw("UPPER(REPLACE(REPLACE(REPLACE(dni, ' ', ''), '-', ''), '.', '')) = ?", [Dni::normalize($socio->dni)])
+                : $this->polizasDelSocio($socio, $tabla, $enlazados[$tabla] ?? [], $todas);
+            foreach ($consulta->get($columnas) as $p) {
                 $polizas[] = array_merge((array) $p, ['producto' => $nombres[$tabla] ?? $tabla, 'letras' => $tabla]);
             }
         }
@@ -180,7 +232,9 @@ class SocioController extends Controller
 
     public function store(Request $request, $categoria_id)
     {
-        $this->soloElPropioSocio();
+        // Un socio también da de alta: a las personas que asegura (quedan apuntadas en socios_registrados)
+        $usuario = auth()->user();
+        $esSocio = $usuario instanceof Socio;
         $data = $request->validate([
             'asegurado' => 'required|array',
             'sendEmail' => 'sometimes|boolean',
@@ -207,15 +261,24 @@ class SocioController extends Controller
         ]);
 
         $asegurado = $data['asegurado'];
-        $sendEmail = $request->boolean('sendEmail');
+        // A quien registra un socio no se le crea cuenta ni se le envía correo
+        $sendEmail = !$esSocio && $request->boolean('sendEmail');
+
+        if ($esSocio && !empty($usuario->dni) && Dni::equals($asegurado['dni'], $usuario->dni)) {
+            return response()->json(['id' => $usuario->id]);
+        }
 
         // Validar si el DNI ya existe globalmente
-        $exists = Socio::query()
-            ->where('dni', $asegurado['dni'])
-            ->exists();
+        $existentes = $this->porDni($asegurado['dni'])->get();
 
-        if ($exists) {
-            return response()->json(['message' => 'El DNI ya está en uso en esta categoría.'], 409);
+        if ($existentes->isNotEmpty()) {
+            if (!$esSocio) {
+                return response()->json(['message' => 'El DNI ya está en uso en esta categoría.'], 409);
+            }
+            // Puede asegurarla, pero sin ver ni cambiar lo que hay guardado: solo se le dice que ya existe
+            $suya = $existentes->first(fn ($s) => $this->registradaPorMi($s));
+
+            return response()->json($suya ? ['id' => $suya->id] : ['ya_existia' => true]);
         }
 
         $payload = [
@@ -234,6 +297,24 @@ class SocioController extends Controller
             'vinculado' => $asegurado['vinculado'] ?? null,
             'fecha_de_nacimiento' => Carbon::parse($asegurado['fecha_de_nacimiento'])->format('Y-m-d\TH:i:s'),
         ];
+
+        if ($esSocio) {
+            // Los registrados por la web llegan sin DNI: si el nombre es el suyo, se está guardando a sí mismo
+            if (empty($usuario->dni) && $this->mismoNombre($usuario, $payload)) {
+                foreach ($payload as $campo => $valor) {
+                    if (empty($usuario->$campo) && !empty($valor)) {
+                        $usuario->$campo = $valor;
+                    }
+                }
+                $usuario->save();
+
+                return response()->json(['id' => $usuario->id]);
+            }
+            // Se entra con el correo: dos fichas con el mismo dejarían a su titular sin poder entrar
+            if (!empty($payload['email']) && Socio::where('email', $payload['email'])->exists()) {
+                $payload['email'] = null;
+            }
+        }
 
         // Sin email no se puede enviar la notificación de contraseña
         $enviarBienvenida = $sendEmail && !empty($payload['email']);
@@ -277,12 +358,47 @@ class SocioController extends Controller
             'id_socio' => $socio->id
         ]);
 
+        if ($esSocio) {
+            DB::table('socios_registrados')->insert([
+                'id_socio' => $usuario->id,
+                'id_socio_registrado' => $socio->id,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+        }
+
         // El correo de bienvenida queda fuera del interruptor maestro, así que
         // email_sent depende solo de que se pidiera y de que el socio tenga email.
         return response()->json(array_merge($socio->toArray(), [
             'email_sent'   => $enviarBienvenida,
             'email_motivo' => ($sendEmail && !$enviarBienvenida) ? 'sin_email' : null,
         ]), 201);
+    }
+
+    private function mismoNombre(Socio $socio, array $datos): bool
+    {
+        $limpio = fn ($v) => mb_strtoupper(trim((string) $v));
+
+        return $limpio($socio->nombre_socio) === $limpio($datos['nombre_socio'])
+            && $limpio($socio->apellido_1) === $limpio($datos['apellido_1']);
+    }
+
+    /** Pestaña "Socios" del socio: las personas que él ha dado de alta. */
+    public function getRegistrados($id)
+    {
+        $this->soloElPropioSocio($id);
+
+        $registrados = Socio::join('socios_registrados as r', 'r.id_socio_registrado', '=', 'socios.id')
+            ->where('r.id_socio', $id)
+            ->whereNull('socios.password')
+            ->orderBy('socios.nombre_socio')
+            ->get([
+                'socios.id', 'socios.dni', 'socios.nombre_socio', 'socios.apellido_1', 'socios.apellido_2',
+                'socios.email', 'socios.telefono', 'socios.fecha_de_nacimiento', 'socios.sexo',
+                'socios.direccion', 'socios.poblacion', 'socios.provincia', 'socios.codigo_postal',
+            ]);
+
+        return response()->json($registrados);
     }
 
     public function show($id)
@@ -314,7 +430,7 @@ class SocioController extends Controller
 
     public function update(Request $request, $id)
     {
-        $this->soloElPropioSocio($id);
+        $this->soloElPropioOLosSuyos($id);
         $socio = Socio::findOrFail($id);
         $datos = $request->except(['updated_at']);
         $esSocio = auth()->user() instanceof Socio;
@@ -329,6 +445,11 @@ class SocioController extends Controller
                 unset($datos['dni']);
             } elseif (!empty($datos['dni']) && Socio::where('dni', $datos['dni'])->where('id', '!=', $socio->id)->exists()) {
                 return response()->json(['message' => 'Ese DNI ya está registrado. Contacta con tu comercial.'], 409);
+            }
+            // En la ficha de una persona que él registró, tampoco el correo de otro socio (ver store)
+            if ((int) $socio->id !== (int) auth()->user()->id && !empty($datos['email'])
+                && Socio::where('email', $datos['email'])->where('id', '!=', $socio->id)->exists()) {
+                unset($datos['email']);
             }
         }
         $socio->update($datos);
@@ -373,6 +494,7 @@ class SocioController extends Controller
             }
         }
 
+        DB::table('socios_registrados')->where('id_socio', $id)->orWhere('id_socio_registrado', $id)->delete();
         $socio->delete();
         return response()->json(null, 204);
     }
