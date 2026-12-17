@@ -16,7 +16,9 @@ use App\Models\Comercial;
 use App\Models\SocioProducto;
 use App\Models\TipoProducto;
 use App\Services\AnexoFechasService;
+use App\Services\BloqueoInicioCazadorService;
 use App\Services\ReferenceService;
+use App\Services\TarifasProgramadasService;
 use App\Support\Dni;
 use Illuminate\Support\Facades\Cache;
 use App\Models\Payments\Pago;
@@ -1013,6 +1015,13 @@ class ProductoController extends Controller
         // Cojo los datos del nuevo producto
         $datos = $request->input('nuevoProducto');
 
+        // Bloqueo temporal: sin altas de seguros de cazador que empiecen después del 31/12/2026.
+        try {
+            app(BloqueoInicioCazadorService::class)->comprobar($nombreTabla, $datos['fecha_de_inicio'] ?? null);
+        } catch (\DomainException $e) {
+            return response()->json(['error' => $e->getMessage()], 422);
+        }
+
         Log::info($datos);
 
         // Control por si se hace por pagina web para que el comercial que haya traido a un socio siga cobrando las comisiones pertinentes.
@@ -1304,6 +1313,17 @@ class ProductoController extends Controller
                 continue;
             }
 
+            // Bloqueo temporal: la renovación empieza el día siguiente al fin del original.
+            if (app(BloqueoInicioCazadorService::class)->aplicaA($nombreTabla)
+                && app(BloqueoInicioCazadorService::class)->esPosterior(Carbon::parse($original->fecha_de_fin)->addDay())) {
+                $omitidos[] = [
+                    'id' => $id,
+                    'codigo_producto' => $original->codigo_producto,
+                    'motivo' => 'Empezaría después del 31/12/2026: hasta el 1 de enero no se puede renovar',
+                ];
+                continue;
+            }
+
             try {
                 DB::beginTransaction();
 
@@ -1392,6 +1412,10 @@ class ProductoController extends Controller
                         if (array_key_exists('hora_de_emisión', $datosAnexo)) $datosAnexo['hora_de_emisión'] = $horaActual;
                         if (array_key_exists('created_at', $datosAnexo)) $datosAnexo['created_at'] = $ahora;
                         if (array_key_exists('updated_at', $datosAnexo)) $datosAnexo['updated_at'] = $ahora;
+                        if (array_key_exists('precio_total', $datosAnexo)
+                            && app(TarifasProgramadasService::class)->tienePreciosNuevos($tipoAnexo->id)) {
+                            $datosAnexo['precio_total'] = 0;
+                        }
                         $datosAnexo = $normalizarFechas($datosAnexo);
                         DB::table($tablaAnexo)->insert($datosAnexo);
                         $anexosClonados++;
@@ -1608,6 +1632,10 @@ class ProductoController extends Controller
         $columnasValidas = Schema::getColumnListing($nombreTabla);
         $datos = array_intersect_key($datos, array_flip($columnasValidas));
 
+        if ($actual) {
+            $datos = $this->conservarPrecioContratado($datos, $actual);
+        }
+
         // Regla de anexos: un anexo no puede empezar antes que su seguro padre y termina
         // cuando termina el padre. Si cambian las fechas del padre, se comprueba que ningún
         // anexo activo quede fuera del nuevo periodo y el fin de los anexos se alinea.
@@ -1623,6 +1651,15 @@ class ProductoController extends Controller
 
             $cambiaInicioPadre = $inicioPadre->format($iso) !== Carbon::parse($actual->fecha_de_inicio)->format($iso);
             $cambiaFinPadre = $finPadre->format($iso) !== Carbon::parse($actual->fecha_de_fin)->format($iso);
+
+            // Bloqueo temporal: no se puede mover el inicio a después del 31/12/2026 (si el día no cambia, no se toca).
+            if ($inicioPadre->toDateString() !== Carbon::parse($actual->fecha_de_inicio)->toDateString()) {
+                try {
+                    app(BloqueoInicioCazadorService::class)->comprobar($nombreTabla, $inicioPadre);
+                } catch (\DomainException $e) {
+                    return response()->json(['error' => $e->getMessage()], 422);
+                }
+            }
 
             if ($cambiaInicioPadre || $cambiaFinPadre) {
                 try {
@@ -1648,6 +1685,42 @@ class ProductoController extends Controller
             'message' => 'Producto actualizado con éxito',
             'id' => $id
         ], 200);
+    }
+
+    /**
+     * Editar una póliza contratada antes de un cambio de precio programado no se lo cambia.
+     * Si además se cambia de modalidad es una elección nueva y va al precio vigente.
+     */
+    private function conservarPrecioContratado(array $datos, object $actual): array
+    {
+        $modalidad = $actual->subproducto ?? null;
+        if (!$modalidad) {
+            return $datos;
+        }
+
+        // El campo puede guardar el id, las letras o el nombre del subproducto
+        $idDe = fn ($valor) => is_numeric($valor)
+            ? (int) $valor
+            : (int) DB::table('tipo_producto')->where('letras_identificacion', $valor)->orWhere('nombre', $valor)->value('id');
+
+        $id = $idDe($modalidad);
+        if (!empty($datos['subproducto']) && $idDe($datos['subproducto']) !== $id) {
+            return $datos;
+        }
+
+        $fecha = $actual->{'fecha_de_emisión'} ?? $actual->created_at ?? null;
+        if (!app(TarifasProgramadasService::class)->contratadoAntesDeUnCambio($id, $fecha)) {
+            return $datos;
+        }
+
+        // El total con anexos se corrige en la misma diferencia que el de la póliza
+        if (isset($datos['precio_final'], $datos['precio_total'])) {
+            $datos['precio_final'] = round($datos['precio_final'] - $datos['precio_total'] + $actual->precio_total, 2);
+        } else {
+            unset($datos['precio_final']);
+        }
+
+        return array_diff_key($datos, array_flip(TarifasProgramadasService::PRECIOS));
     }
 
     public function eliminarProducto($letrasIdentificacion, Request $request)
@@ -1860,6 +1933,12 @@ class ProductoController extends Controller
                             ->where('tipo_producto_id', $parentReal->id)
                             ->first();
             }
+        }
+
+        // Precio programado: lo contratado antes del cambio conserva el suyo (rama "sin tarifa")
+        $fechaContratacion = $instancia->{'fecha_de_emisión'} ?? $instancia->created_at ?? null;
+        if (app(TarifasProgramadasService::class)->contratadoAntesDeUnCambio($tipoProductoReal->id, $fechaContratacion)) {
+            $tarifa = null;
         }
 
         if ($tarifa) {

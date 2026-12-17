@@ -120,6 +120,9 @@ class AnexoFechasService
                 // (si no la tuviera informada, se parte de hoy).
                 $emision = $guardado !== null ? $this->emisionGuardada($guardado) : null;
                 $inicio = $this->inicioEfectivo($inicioSolicitado, $padre, $hoy, $emision ?? $hoy);
+
+                // Bloqueo temporal de Canama: sin anexos de cazador que empiecen después del 31/12/2026.
+                app(BloqueoInicioCazadorService::class)->comprobar($padre['tabla'], $inicio, 'anexos de seguros de cazador');
             }
 
             $resultado[$i] = [
@@ -210,7 +213,7 @@ class AnexoFechasService
     /**
      * Inicio y fin del seguro padre al que cuelga el anexo, o null si no se resuelve.
      *
-     * @return array{inicio: Carbon, fin: Carbon}|null
+     * @return array{inicio: Carbon, fin: Carbon, tabla: string}|null
      */
     private function fechasSeguroPadre($idProducto, string $letrasAnexo): ?array
     {
@@ -227,6 +230,7 @@ class AnexoFechasService
         return [
             'inicio' => Carbon::parse($padre->fecha_de_inicio),
             'fin' => Carbon::parse($padre->fecha_de_fin),
+            'tabla' => $tabla,
         ];
     }
 
