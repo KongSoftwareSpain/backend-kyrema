@@ -13,6 +13,7 @@ use App\Models\TiposAnexos;
 use App\Models\TipoProductoSociedad;
 use App\Models\TipoProducto;
 use App\Services\AnexoFechasService;
+use App\Services\TarifasProgramadasService;
 use Illuminate\Support\Facades\Config;
 
 class AnexosController extends Controller
@@ -106,6 +107,7 @@ class AnexosController extends Controller
             // a borrar y repetir todo. Con la transacción, o se guardan todos o no se
             // guarda ninguno, y el mensaje de error refleja el estado real.
             DB::transaction(function () use ($anexos, $id_producto, $pendientePago, $fechasAnexos, &$columnasPorTabla) {
+        $tiposConPrecioConservado = [];
         foreach ($anexos as $i => $anexo) {
             $tipoAnexo = $anexo['tipo_anexo']; // Tipo de anexo
             $letrasIdentificacion = strtolower($tipoAnexo['letras_identificacion']); // Nombre de la tabla
@@ -128,6 +130,17 @@ class AnexosController extends Controller
                     'pendiente_pago' => $pendientePago,
                     'updated_at' => Carbon::now()->format('Y-m-d\TH:i:s')
                 ];
+
+                // Precio programado: un anexo contratado antes del cambio conserva el suyo,
+                // aunque el front lo reenvíe con la tarifa vigente
+                if ($anexoId && is_array($tarifas)) {
+                    $previo = DB::table($letrasIdentificacion)->where('id', $anexoId)->first();
+                    $fecha = $previo->{'fecha_de_emisión'} ?? $previo->created_at ?? null;
+                    if ($previo && app(TarifasProgramadasService::class)->contratadoAntesDeUnCambio($tipoAnexo['id'], $fecha)) {
+                        $tarifas = null;
+                        $tiposConPrecioConservado[] = $tipoAnexo['id'];
+                    }
+                }
 
                 if (is_array($tarifas)) {
                     $data['precio_base'] = $tarifas['precio_base'] ?? 0;
@@ -216,6 +229,10 @@ class AnexosController extends Controller
                 throw new \RuntimeException("La tabla {$letrasIdentificacion} no existe.");
             }
         }
+
+        if ($tiposConPrecioConservado) {
+            $this->recalcularPrecioFinal($tiposConPrecioConservado[0], $id_producto);
+        }
             });
 
             return response()->json(['message' => 'Anexos conectados con éxito'], 200);
@@ -230,6 +247,31 @@ class AnexosController extends Controller
             ]);
             return response()->json(['error' => 'Error conectando anexos: ' . $e->getMessage()], 500);
         }
+    }
+
+    /** precio_final de la póliza = su precio + el de sus anexos activos, con lo que hay guardado. */
+    private function recalcularPrecioFinal($idTipoAnexo, $id_producto): void
+    {
+        $idPadre = DB::table('tipo_producto')->where('id', $idTipoAnexo)->value('tipo_producto_asociado');
+        $tablaPadre = strtolower((string) DB::table('tipo_producto')->where('id', $idPadre)->value('letras_identificacion'));
+        if (!$tablaPadre || !Schema::hasColumn($tablaPadre, 'precio_final')) {
+            return;
+        }
+
+        $total = (float) DB::table($tablaPadre)->where('id', $id_producto)->value('precio_total');
+        foreach (DB::table('tipo_producto')->where('tipo_producto_asociado', $idPadre)->pluck('letras_identificacion') as $letras) {
+            $tabla = strtolower($letras);
+            if (!Schema::hasTable($tabla) || !Schema::hasColumn($tabla, 'producto_id')) {
+                continue;
+            }
+            $anexos = DB::table($tabla)->where('producto_id', $id_producto);
+            if (Schema::hasColumn($tabla, 'anulado')) {
+                $anexos->where(fn ($q) => $q->whereNull('anulado')->orWhere('anulado', 0));
+            }
+            $total += (float) $anexos->sum('precio_total');
+        }
+
+        DB::table($tablaPadre)->where('id', $id_producto)->update(['precio_final' => $total]);
     }
 
     /**
