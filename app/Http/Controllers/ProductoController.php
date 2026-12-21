@@ -601,6 +601,32 @@ class ProductoController extends Controller
         return response()->json($productos);
     }
 
+    /**
+     * Meses que una póliza ya caducada sigue saliendo en la lista principal. La renovación en paquete se
+     * hace desde esa lista y admite pólizas ya caducadas, así que lo recién caducado tiene que seguir ahí.
+     * Pasado este plazo solo se ve en "Ver historial".
+     */
+    private const MESES_CADUCADOS_EN_LISTA = 12;
+
+    /**
+     * Quita de la lista principal lo que caducó hace más de MESES_CADUCADOS_EN_LISTA meses (siguen en el
+     * historial, que lista todo lo caducado). Se deja como está:
+     *  - producto_c (cacerías): su pantalla no tiene botón de historial, si no, quedarían sin acceso;
+     *  - tablas sin fecha_de_fin y filas sin fecha_de_fin.
+     */
+    private function ocultarCaducadosAntiguos($query, string $nombreTabla, array $columnasValidas): void
+    {
+        if ($nombreTabla === 'producto_c' || !in_array('fecha_de_fin', $columnasValidas, true)) {
+            return;
+        }
+
+        $limite = Carbon::now()->subMonths(self::MESES_CADUCADOS_EN_LISTA)->format('Y-m-d\TH:i:s');
+        $query->where(function ($q) use ($nombreTabla, $limite) {
+            $q->whereNull("$nombreTabla.fecha_de_fin")
+                ->orWhere("$nombreTabla.fecha_de_fin", '>=', $limite);
+        });
+    }
+
     public function getProductosByTipoAndSociedades($letrasIdentificacion, Request $request)
     {
         // Listado del comercial: sin sociedades devuelve TODAS las pólizas. Un socio (registro público) usa
@@ -674,6 +700,8 @@ class ProductoController extends Controller
         if (!$isAdmin) {
             $query->whereIn("$nombreTabla.sociedad_id", $sociedades);
         }
+
+        $this->ocultarCaducadosAntiguos($query, $nombreTabla, $validColumns);
 
         if ($anexos->isNotEmpty()) {
             $query->where(function ($q) use ($anexos, $nombreTabla) {
@@ -756,6 +784,8 @@ class ProductoController extends Controller
             ->leftJoin('sociedad', "$nombreTabla.sociedad_id", '=', 'sociedad.id')
             ->select($selectColumns)
             ->where("$nombreTabla.comercial_id", $comercial_id);
+
+        $this->ocultarCaducadosAntiguos($query, $nombreTabla, $validColumns);
 
         if ($anexos->isNotEmpty()) {
             $query->where(function ($q) use ($anexos, $nombreTabla, $comercial_id) {
