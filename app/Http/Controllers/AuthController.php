@@ -83,9 +83,11 @@ class AuthController extends Controller
             return response()->json(['message' => 'El usuario no existe o la categoría es incorrecta.'], 422);
         }
 
-        // Si no tiene contraseña asignada mensaje de que su cuenta fue creada por su comercial y debe añadir la contraseña
+        // Si no tiene contraseña asignada (cuentas creadas por el comercial o importadas
+        // de la plataforma antigua) se le indica que debe crear una nueva. El mensaje es
+        // genérico a propósito: no explica de dónde viene la cuenta.
         if ($socio->password === null) {
-            return response()->json(['message' => 'Tu cuenta fue creada por tu comercial. Por favor, crea una contraseña para poder acceder desde  el botón "¿Has olvidado tu contraseña?".'], 422);
+            return response()->json(['message' => 'Por seguridad, hemos reiniciado la contraseña en nuestra plataforma. Por favor, crea una nueva desde el botón "¿Has olvidado tu contraseña?".'], 422);
         }
 
         if (!Hash::check($credentials['contraseña'], $socio->password)) {
