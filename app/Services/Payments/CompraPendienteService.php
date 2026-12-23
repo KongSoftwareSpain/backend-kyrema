@@ -3,6 +3,7 @@
 namespace App\Services\Payments;
 
 use App\Models\Payments\Pago;
+use App\Models\Payments\PaymentGatewayLink;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -23,6 +24,9 @@ class CompraPendienteService
 {
     /** Margen para reconocer un alta en tablas sin pendiente_pago: la póliza se crea justo antes del pago. */
     private const MINUTOS_ALTA = 15;
+
+    /** Sin aviso de Redsys pasado este tiempo, un pago con tarjeta se da por no hecho (su sesión caduca antes). */
+    private const MINUTOS_SIN_COBRO = 60;
 
     public function __construct(private ProductoTableResolver $productoTableResolver)
     {
@@ -99,6 +103,66 @@ class CompraPendienteService
             'producto_id' => $pago->producto_id,
             'anexos_quitados' => $quitados,
         ]);
+    }
+
+    /**
+     * Altas pagadas con tarjeta que no se llegaron a cobrar (el cliente canceló en el banco o cerró la
+     * ventana): se borran. Al cancelar, Redsys no avisa al servidor y el pago se quedaba 'pendiente'
+     * para siempre con la póliza guardada. Pasados MINUTOS_SIN_COBRO sin aviso de Redsys se da por no pagado.
+     *
+     * Solo se borra si se cumple todo esto (si no, la póliza no se toca):
+     *  - la tabla tiene pendiente_pago y la póliza sigue con pendiente_pago=1 (nunca se confirmó);
+     *  - su forma de pago sigue siendo Tarjeta (si alguien la cambió a mano, p. ej. a Transferencia, se respeta);
+     *  - es un alta nueva para este pago (ver esAltaNueva: no tuvo ningún pago anterior).
+     *
+     * @return int pagos descartados
+     */
+    public function descartarAltasSinCobrar(): int
+    {
+        $limite = Carbon::now()->subMinutes(self::MINUTOS_SIN_COBRO)->format('Y-m-d\TH:i:s');
+
+        $pagos = Pago::where('tipo_pago', 'tarjeta')
+            ->where('estado', Pago::STATUS_PENDING)
+            ->whereNotNull('producto_id')
+            ->where('created_at', '<', $limite)
+            ->get();
+
+        $descartados = 0;
+        foreach ($pagos as $pago) {
+            [$tabla] = $this->tablas($pago);
+            if (!$tabla || !Schema::hasColumn($tabla, 'pendiente_pago')) {
+                continue;
+            }
+
+            $producto = DB::table($tabla)->where('id', $pago->producto_id)->first();
+            if (!$producto || !(bool) $producto->pendiente_pago) {
+                continue;
+            }
+            if (property_exists($producto, 'tipo_de_pago') && strcasecmp(trim((string) $producto->tipo_de_pago), 'Tarjeta') !== 0) {
+                continue;
+            }
+            if (!$this->esAltaNueva($tabla, $producto, $pago)) {
+                continue;
+            }
+
+            DB::transaction(function () use ($pago) {
+                $this->descartar($pago);
+                $pago->update([
+                    'estado' => Pago::STATUS_FAILED,
+                    'response_message' => 'Pago con tarjeta no completado (cancelado o abandonado en el banco)',
+                ]);
+                PaymentGatewayLink::where('pago_id', $pago->id)->update(['gateway_status' => 'expired']);
+            });
+
+            Log::info('Alta con tarjeta sin cobrar: póliza borrada', [
+                'pago_id' => $pago->id,
+                'tabla' => $tabla,
+                'producto_id' => $pago->producto_id,
+            ]);
+            $descartados++;
+        }
+
+        return $descartados;
     }
 
     private function esAltaNueva(string $tabla, object $producto, Pago $pago): bool

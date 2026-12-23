@@ -590,6 +590,8 @@ class ProductoController extends Controller
             $query->whereIn("$nombreTabla.sociedad_id", $sociedades);
         }
 
+        $this->ocultarPendientesDePago($query, $nombreTabla, $columnasBase);
+
         $query->orderBy("$nombreTabla.fecha_de_fin", 'asc');
 
         // Los no renovables (cacerías...) no tienen que aparecer para renovar en paquete
@@ -638,6 +640,24 @@ class ProductoController extends Controller
         $query->where(function ($q) use ($nombreTabla, $limite) {
             $q->whereNull("$nombreTabla.fecha_de_fin")
                 ->orWhere("$nombreTabla.fecha_de_fin", '>=', $limite);
+        });
+    }
+
+    /**
+     * Quita de las listas las pólizas con pendiente_pago=1: se guardan así justo antes de ir a pagar con
+     * tarjeta y solo se activan cuando Redsys confirma el cobro (notify). Si el cliente cancela en el
+     * banco, Redsys no avisa y la póliza se quedaba en la lista como si estuviera contratada.
+     * Las tablas sin esa columna no cambian.
+     */
+    private function ocultarPendientesDePago($query, string $nombreTabla, array $columnasValidas): void
+    {
+        if (!in_array('pendiente_pago', $columnasValidas, true)) {
+            return;
+        }
+
+        $query->where(function ($q) use ($nombreTabla) {
+            $q->whereNull("$nombreTabla.pendiente_pago")
+                ->orWhere("$nombreTabla.pendiente_pago", 0);
         });
     }
 
@@ -716,6 +736,7 @@ class ProductoController extends Controller
         }
 
         $this->ocultarCaducadosAntiguos($query, $nombreTabla, $validColumns);
+        $this->ocultarPendientesDePago($query, $nombreTabla, $validColumns);
 
         if ($anexos->isNotEmpty()) {
             $query->where(function ($q) use ($anexos, $nombreTabla) {
@@ -800,6 +821,7 @@ class ProductoController extends Controller
             ->where("$nombreTabla.comercial_id", $comercial_id);
 
         $this->ocultarCaducadosAntiguos($query, $nombreTabla, $validColumns);
+        $this->ocultarPendientesDePago($query, $nombreTabla, $validColumns);
 
         if ($anexos->isNotEmpty()) {
             $query->where(function ($q) use ($anexos, $nombreTabla, $comercial_id) {
@@ -861,6 +883,9 @@ class ProductoController extends Controller
                 $query->whereIn("$nombreTabla.sociedad_id", $sociedades);
             })
             ->where("$nombreTabla.fecha_de_fin", '<', $fechaActual) // Filtrar productos con fecha_de_fin mayor que la fecha actual
+            ->when(in_array('pendiente_pago', $columns, true), function ($query) use ($nombreTabla) {
+                $query->where(fn ($q) => $q->whereNull("$nombreTabla.pendiente_pago")->orWhere("$nombreTabla.pendiente_pago", 0));
+            })
             ->orderBy("$nombreTabla.updated_at", 'desc') // Ordenar por fecha de actualización de forma descendente
             ->get();
 
@@ -895,6 +920,9 @@ class ProductoController extends Controller
             ->select($selectColumns)
             ->where("$nombreTabla.comercial_id", $comercial_id)
             ->where("$nombreTabla.fecha_de_fin", '<', $fechaActual)
+            ->when(in_array('pendiente_pago', $columns, true), function ($query) use ($nombreTabla) {
+                $query->where(fn ($q) => $q->whereNull("$nombreTabla.pendiente_pago")->orWhere("$nombreTabla.pendiente_pago", 0));
+            })
             ->orderBy("$nombreTabla.updated_at", 'desc') // Ordenar por fecha de actualización de forma descendente
             ->get();
 

@@ -143,6 +143,9 @@ class SocioController extends Controller
             if ($dni && in_array('dni', $columnas, true)) {
                 $q->orWhereRaw("UPPER(REPLACE(REPLACE(REPLACE(dni, ' ', ''), '-', ''), '.', '')) = ?", [$dni]);
             }
+        })->when(in_array('pendiente_pago', $columnas, true), function ($query) {
+            // Sin pagar con tarjeta (cancelado o abandonado en el banco): no está contratada
+            $query->where(fn ($q) => $q->whereNull('pendiente_pago')->orWhere('pendiente_pago', 0));
         });
     }
 
