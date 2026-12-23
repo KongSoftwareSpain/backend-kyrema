@@ -216,4 +216,58 @@ class CompraPendienteServiceTest extends TestCase
         $this->assertSame([5], DB::table('anexos_ka')->pluck('id')->all());
         $this->assertSame(Pago::STATUS_FAILED, $pago->fresh()->estado);
     }
+
+    private function conFormaDePago(): void
+    {
+        Schema::table('producto_k', fn (Blueprint $t) => $t->string('tipo_de_pago')->nullable());
+    }
+
+    public function test_alta_con_tarjeta_sin_cobrar_pasada_una_hora_se_borra(): void
+    {
+        $this->conFormaDePago();
+        DB::table('producto_k')->insert(['id' => 30, 'pendiente_pago' => true, 'tipo_de_pago' => 'Tarjeta', 'created_at' => now()->subMinutes(90)]);
+        DB::table('anexos_ka')->insert(['producto_id' => 30, 'pendiente_pago' => true]);
+        $pago = $this->pago('PRODUCTO_K1', 30, '-90 minutes');
+
+        $this->assertSame(1, $this->servicio->descartarAltasSinCobrar());
+
+        $this->assertSame(0, DB::table('producto_k')->where('id', 30)->count());
+        $this->assertSame(0, DB::table('anexos_ka')->where('producto_id', 30)->count());
+        $this->assertSame(Pago::STATUS_FAILED, $pago->fresh()->estado);
+    }
+
+    public function test_alta_con_tarjeta_reciente_no_se_toca(): void
+    {
+        $this->conFormaDePago();
+        DB::table('producto_k')->insert(['id' => 31, 'pendiente_pago' => true, 'tipo_de_pago' => 'Tarjeta', 'created_at' => now()->subMinutes(10)]);
+        $pago = $this->pago('PRODUCTO_K', 31, '-10 minutes');
+
+        $this->assertSame(0, $this->servicio->descartarAltasSinCobrar());
+        $this->assertSame(1, DB::table('producto_k')->where('id', 31)->count());
+        $this->assertSame(Pago::STATUS_PENDING, $pago->fresh()->estado);
+    }
+
+    public function test_poliza_cambiada_a_mano_a_otra_forma_de_pago_no_se_borra(): void
+    {
+        $this->conFormaDePago();
+        DB::table('producto_k')->insert(['id' => 32, 'pendiente_pago' => true, 'tipo_de_pago' => 'Transferencia', 'created_at' => now()->subMinutes(90)]);
+        $pago = $this->pago('PRODUCTO_K', 32, '-90 minutes');
+
+        $this->assertSame(0, $this->servicio->descartarAltasSinCobrar());
+        $this->assertSame(1, DB::table('producto_k')->where('id', 32)->count());
+        $this->assertSame(Pago::STATUS_PENDING, $pago->fresh()->estado);
+    }
+
+    public function test_poliza_ya_activa_o_tabla_sin_marca_no_se_borra(): void
+    {
+        $this->conFormaDePago();
+        DB::table('producto_k')->insert(['id' => 33, 'pendiente_pago' => false, 'tipo_de_pago' => 'Tarjeta', 'created_at' => now()->subMinutes(90)]);
+        DB::table('producto_gt')->insert(['id' => 34, 'created_at' => now()->subMinutes(90)]);
+        $this->pago('PRODUCTO_K', 33, '-90 minutes');
+        $this->pago('PRODUCTO_GT', 34, '-90 minutes');
+
+        $this->assertSame(0, $this->servicio->descartarAltasSinCobrar());
+        $this->assertSame(1, DB::table('producto_k')->where('id', 33)->count());
+        $this->assertSame(1, DB::table('producto_gt')->where('id', 34)->count());
+    }
 }

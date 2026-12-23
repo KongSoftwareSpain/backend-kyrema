@@ -45,5 +45,8 @@ class LimpiarPagosRedsysPendientesCommand extends Command
         }
 
         $this->info("Pagos con tarjeta abandonados limpiados: {$borrados}");
+
+        $sinCobrar = $compraPendiente->descartarAltasSinCobrar();
+        $this->info("Altas con tarjeta sin cobrar borradas: {$sinCobrar}");
     }
 }

@@ -98,6 +98,14 @@ class RedsysInsiteController extends Controller
 
         Log::info($descripcion);
 
+        // Limpieza de altas con tarjeta que no se pagaron (canceladas o abandonadas en el banco).
+        // Va aquí porque el programador de tareas no corre en el servidor; si falla, el pago sigue igual.
+        try {
+            $this->compraPendiente->descartarAltasSinCobrar();
+        } catch (\Throwable $e) {
+            Log::warning('No se pudieron limpiar las altas con tarjeta sin cobrar', ['error' => $e->getMessage()]);
+        }
+
         // 1) Order (único). Usa tu helper/modelo actual.
         $order = substr(now()->format('ymdHis') . rand(10,99), 0, 12);
 
