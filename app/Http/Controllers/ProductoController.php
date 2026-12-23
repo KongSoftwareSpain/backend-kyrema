@@ -569,6 +569,10 @@ class ProductoController extends Controller
         if ($tieneSubproductoId) {
             $select[] = "$nombreTabla.subproducto";
         }
+        // Para llamar al socio sobre la marcha desde «Próximos a caducar»
+        if (in_array('telefono', $columnasBase)) {
+            $select[] = "$nombreTabla.telefono";
+        }
 
         $hoy = Carbon::today();
         $limite = Carbon::today()->addDays($dias);
@@ -593,8 +597,18 @@ class ProductoController extends Controller
 
         $productos = $query->get()->filter(
             fn ($p) => TipoProducto::registroRenovable($mapaRenovable, $tipoProducto->id, $p->subproducto ?? null)
-        )->values()->map(function ($producto) use ($hoy) {
+        )->values();
+
+        // Nombre del seguro concreto (subproducto) para que se vea qué seguro le cumple
+        $nombresSubproducto = $tieneSubproductoId
+            ? DB::table('tipo_producto')
+                ->whereIn('id', $productos->pluck('subproducto')->filter(fn ($v) => is_numeric($v))->unique()->values()->all())
+                ->pluck('nombre', 'id')
+            : collect();
+
+        $productos = $productos->map(function ($producto) use ($hoy, $nombresSubproducto) {
             $producto->dias_restantes = (int) $hoy->diffInDays(Carbon::parse($producto->fecha_de_fin), false);
+            $producto->subproducto_nombre = $nombresSubproducto[$producto->subproducto ?? ''] ?? null;
             return $producto;
         });
 
