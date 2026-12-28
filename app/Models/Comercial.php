@@ -9,6 +9,8 @@ use Illuminate\Notifications\Notifiable;
 use App\Notifications\CustomResetPassword;
 use Illuminate\Auth\Passwords\CanResetPassword;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Str;
 use Laravel\Sanctum\HasApiTokens;
 
 class Comercial extends Authenticatable
@@ -65,6 +67,36 @@ class Comercial extends Authenticatable
     public function comisiones()
     {
         return $this->hasMany(ComercialComision::class, 'id_comercial', 'id');
+    }
+
+    /**
+     * Comercial «Web» de una sociedad: es el emisor de los seguros que contrata el socio por su cuenta
+     * desde la web, para que no figuren como hechos por su comercial (petición de Canama, 28/12/2026).
+     * Se crea la primera vez que hace falta. No puede entrar en la plataforma: contraseña aleatoria
+     * que nadie conoce y sin email para recuperarla.
+     */
+    public static function webDeSociedad(int $sociedadId): self
+    {
+        $web = static::where('id_sociedad', $sociedadId)
+            ->whereRaw("LOWER(LTRIM(RTRIM(nombre))) = 'web'")
+            ->orderBy('id')
+            ->first();
+
+        if ($web) {
+            return $web;
+        }
+
+        return static::create([
+            'nombre' => 'Web',
+            'id_sociedad' => $sociedadId,
+            'usuario' => 'web_' . $sociedadId . '_' . Str::lower(Str::random(8)),
+            'email' => '',
+            'contraseña' => Hash::make(Str::random(48)),
+            'dni' => '',
+            'responsable' => 0,
+            'pagina_web' => 1,
+            'fecha_alta' => now()->toDateString(),
+        ]);
     }
 
     public static function create(array $data)
