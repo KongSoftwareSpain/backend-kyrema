@@ -1118,6 +1118,16 @@ class ProductoController extends Controller
             }
         }
 
+        // Contratado por el socio desde su área: el emisor es el comercial «Web» de la sociedad, no su
+        // comercial (antes salía como si lo hubiera hecho él). comercial_creador_id se deja como llega
+        // (el comercial que trajo al socio), que es lo que muestra la columna «Referidos» del informe.
+        if (auth()->user() instanceof Socio && !empty($datos['sociedad_id'])) {
+            $web = Comercial::webDeSociedad((int) $datos['sociedad_id']);
+            $datos['comercial_id'] = $web->id;
+            $datos['comercial'] = $web->nombre;
+            $datos['mediante_pagina_web'] = 1;
+        }
+
         //Añadir a los datos la plantilla_path que tenga el seguro en ese momento:
         $datos['plantilla_path_1'] = $plantillas_paths[0];
         $datos['plantilla_path_2'] = $plantillas_paths[1];

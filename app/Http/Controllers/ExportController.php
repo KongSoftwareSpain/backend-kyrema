@@ -24,7 +24,9 @@ class ExportController extends Controller
             'fecha_desde' => 'required|date',
             'fecha_hasta' => 'required|date',
             'sociedad_id' => 'nullable|integer',
+            'incluir_caducados' => 'nullable|boolean',
         ]);
+        $incluirCaducados = $request->boolean('incluir_caducados');
 
         // Obtener los parámetros
         $tipoProductoId = $request->input('tipo_producto_id');
@@ -118,6 +120,7 @@ class ExportController extends Controller
         if ($hasAnuladoColumn) {
             $query->where('pc.anulado', 0);
         }
+        $this->filtrarEstado($query, $tableName, 'pc', $incluirCaducados);
 
         // Ejecutar la consulta
         $results = $query->get();
@@ -178,6 +181,7 @@ class ExportController extends Controller
             if ($hasAnuladoColumn) {
                 $countsQuery->where('anulado', 0);
             }
+            $this->filtrarEstado($countsQuery, $tableName, null, $incluirCaducados);
 
             $counts = collect([
                 [
@@ -209,6 +213,7 @@ class ExportController extends Controller
             if ($hasAnuladoColumn) {
                 $countsQuery->where('anulado', 0);
             }
+            $this->filtrarEstado($countsQuery, $tableName, null, $incluirCaducados);
 
             $counts = $countsQuery->groupBy(
                 DB::raw("CASE 
@@ -220,6 +225,31 @@ class ExportController extends Controller
         }
 
         return response()->json(['data' => $results, 'counts' => $counts]);
+    }
+
+    /**
+     * Qué seguros entran en un informe además de quitar los anulados (petición de Canama, 28/12/2026):
+     *  - nunca los que siguen pendientes de pago con tarjeta (pago cancelado o abandonado en el banco:
+     *    no están contratados aunque la póliza exista unos minutos hasta que se borra);
+     *  - por defecto solo los activos (sin caducar). Las cacerías (producto_c) entran siempre, porque
+     *    caducan al día siguiente de la cacería;
+     *  - con «Incluir caducados» entran también los caducados (los del historial).
+     */
+    private function filtrarEstado($query, string $tabla, ?string $alias, bool $incluirCaducados): void
+    {
+        $tabla = strtolower($tabla);
+        $col = fn (string $c) => $alias ? "{$alias}.{$c}" : $c;
+
+        if (Schema::hasColumn($tabla, 'pendiente_pago')) {
+            $query->where(fn ($q) => $q->whereNull($col('pendiente_pago'))->orWhere($col('pendiente_pago'), 0));
+        }
+
+        if ($incluirCaducados || $tabla === 'producto_c' || !Schema::hasColumn($tabla, 'fecha_de_fin')) {
+            return;
+        }
+
+        $ahora = Carbon::now()->format('Y-m-d\TH:i:s');
+        $query->where(fn ($q) => $q->whereNull($col('fecha_de_fin'))->orWhere($col('fecha_de_fin'), '>=', $ahora));
     }
 
     /**
@@ -259,7 +289,9 @@ class ExportController extends Controller
             'fecha_desde' => 'required|date',
             'fecha_hasta' => 'required|date',
             'sociedad_id' => 'nullable|integer',
+            'incluir_caducados' => 'nullable|boolean',
         ]);
+        $incluirCaducados = $request->boolean('incluir_caducados');
 
         $tipoProductoId = $request->input('tipo_producto_id');
         $sociedadId = $request->input('sociedad_id') !== null ? $request->input('sociedad_id') : $request->user()->id_sociedad;
@@ -350,6 +382,11 @@ class ExportController extends Controller
             }
             if ($productoTieneAnulado) {
                 $query->where('p.anulado', 0);
+            }
+            $this->filtrarEstado($query, $tablaProducto, 'p', $incluirCaducados);
+            if (in_array('pendiente_pago', $columnasAnexo)) {
+                // Anexo añadido con tarjeta y no cobrado
+                $query->where(fn ($q) => $q->whereNull('a.pendiente_pago')->orWhere('a.pendiente_pago', 0));
             }
             if (!empty($sociedades)) {
                 $query->whereIn('p.sociedad_id', $sociedades);
